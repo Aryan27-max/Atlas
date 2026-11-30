@@ -102,6 +102,12 @@ export function Welcome() {
             </Button>
           </div>
 
+          {system.data?.database_notice && (
+            <Banner tone="warning" title="Atlas found its database damaged">
+              {system.data.database_notice}
+            </Banner>
+          )}
+
           {unfinished && <ResumeCard run={unfinished} onOpen={() => go(viewForRun(unfinished))} />}
 
           <SystemCard

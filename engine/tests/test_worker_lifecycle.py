@@ -173,8 +173,15 @@ class AttachTests(LifecycleTestCase):
         self.worker().attach(run_id)
         self.wait_until(lambda: self.status(run_id)[0] == "completed", what="completion")
 
+    def test_disk_full_is_watched_too(self) -> None:
+        run_id = self.paused_for(Pause.DISK_FULL)
+        self.assertEqual(run_waiting_to_resume(self.db), run_id)
+        self.worker().attach(run_id)                     # the test machine has space: it continues
+        self.wait_until(lambda: self.status(run_id)[0] == "completed", what="completion")
+
     def test_manual_pause_reasons_are_not_attached(self) -> None:
-        for reason in (Pause.CLOSED, Pause.BY_USER, Pause.DISK_FULL, "Atlas closed unexpectedly. Press Resume to continue."):
+        for reason in (Pause.CLOSED, Pause.BY_USER, Pause.SLOW_INTERNET, Pause.MODEL_FAILING,
+                       "Atlas closed unexpectedly. Press Resume to continue."):
             with self.subTest(reason=reason):
                 run_id = self.paused_for(reason)
                 self.assertIsNone(run_waiting_to_resume(self.db))

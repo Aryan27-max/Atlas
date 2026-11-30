@@ -66,6 +66,8 @@ class SystemOut(BaseModel):
     ollama: OllamaStatusOut
     models_installed: int
     hardware: HardwareOut | None = None
+    # Set when atlas.db was damaged at start-up and restored or replaced (engine/backup.py).
+    database_notice: str | None = None
 
 
 # --------------------------------------------------------------------------- #

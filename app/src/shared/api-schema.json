@@ -2446,6 +2446,17 @@
             "title": "Data Dir",
             "type": "string"
           },
+          "database_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Notice"
+          },
           "engine_version": {
             "title": "Engine Version",
             "type": "string"

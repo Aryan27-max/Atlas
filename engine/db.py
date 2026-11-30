@@ -545,6 +545,26 @@ class Database:
         with self._lock:
             self._conn.execute("VACUUM")
 
+    def is_healthy(self) -> bool:
+        """``PRAGMA quick_check``: True when SQLite finds no damage in the file."""
+        try:
+            with self._lock:
+                rows = self._conn.execute("PRAGMA quick_check").fetchall()
+        except (sqlite3.Error, UnicodeError):
+            return False
+        return [tuple(r)[0] for r in rows] == ["ok"]
+
+    def backup_to(self, target: Path | str) -> None:
+        """A consistent copy of the whole database (SQLite's online backup), even mid-run."""
+        destination = sqlite3.connect(str(target))
+        try:
+            with self._lock:
+                self._conn.backup(destination)
+            # One self-contained file (no -wal/-shm beside it), so it can be checked and copied as is.
+            destination.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            destination.close()
+
     def delete_run(self, run_id: int) -> None:
         """Remove a run and everything under it (cascade)."""
         with self.transaction() as c:
@@ -873,26 +893,35 @@ class Database:
         with self.transaction() as c:
             self._transition(c, candidate_id, "scoring", "extracted")
 
-    def retry_failed(self, run_id: int, *, include_permanent: bool = False) -> int:
+    def retry_failed(self, run_id: int, *, include_permanent: bool = False,
+                     candidate_ids: Iterable[int] | None = None) -> int:
         """Send failed candidates back into the pipeline. Returns how many.
 
         Candidates whose text was already extracted go back to ``extracted``
-        (no re-download); the rest go back to ``queued``.
+        (no re-download); the rest go back to ``queued``. ``candidate_ids``
+        limits it to those candidates (the worker hands back students it failed
+        just before it saw that the problem was the system's, not theirs).
         """
         kinds = FAILURE_KINDS if include_permanent else ("retryable",)
+        only = None if candidate_ids is None else sorted(set(candidate_ids))
+        if only == []:
+            return 0
         with self.transaction() as c:
             rows = c.execute(
                 f"""SELECT c.id, rt.candidate_id IS NOT NULL AS has_text
                     FROM candidates c LEFT JOIN resume_texts rt ON rt.candidate_id = c.id
                     WHERE c.run_id = ? AND c.state = 'failed'
-                      AND c.failure_kind IN ({', '.join('?' for _ in kinds)})""",
-                (run_id, *kinds),
+                      AND c.failure_kind IN ({', '.join('?' for _ in kinds)})
+                      {'' if only is None else f"AND c.id IN ({', '.join('?' for _ in only)})"}""",
+                (run_id, *kinds, *(only or ())),
             ).fetchall()
             for row in rows:
                 target = "extracted" if row["has_text"] else "queued"
                 self._transition(c, row["id"], "failed", target, pdf_path=None)
-            if rows:
+            if rows and only is None:
                 self._event(c, run_id, None, "info", f"Retrying {len(rows)} students who couldn't be screened")
+            elif rows:
+                self._event(c, run_id, None, "info", f"{len(rows)} students put back in the queue: not their fault")
             return len(rows)
 
     def clear_filters(self, run_id: int) -> int:

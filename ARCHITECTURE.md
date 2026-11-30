@@ -367,14 +367,18 @@ stateDiagram-v2
 | "No internet connection" | health probe | automatically when the probe succeeds |
 | "Connected to Wi-Fi that needs a sign-in page" *(Phase 3)* | health probe: the connectivity check gets a page instead of 204 | automatically when the check gets its 204 (the recruiter signed in) |
 | "Ollama isn't running" | health probe | automatically when `/api/tags` answers |
-| "Disk is full" | worker | when the user presses Resume |
+| "Disk is full" | worker: a write failed with `ENOSPC`, or less than 200 MB is free before a download *(limits fixes)* | automatically once 300 MB are free *(was: Resume)*; a pause the full disk couldn't save is held in memory (`Worker.unsaved_pause`) and shown |
 | "Atlas closed unexpectedly" | `recover_after_crash` | when the user presses Resume |
 | "Atlas was closed" | graceful shutdown | when the user presses Resume |
 | "Paused by you" | user | when the user presses Resume |
 | "Atlas hit repeated errors. See logs." *(added)* | worker: the same unexpected error on 5 candidates in a row in one stage | when the user presses Resume |
 | "The model "X" is no longer installed in Ollama. Install it again, then press Resume." *(added)* | scorer: Ollama answers 404 for the model | when the user presses Resume |
+| "Résumé downloads keep timing out…" *(limits fixes)* | worker: 5 download timeouts in a row while the probe says the internet works; those 5 go back to `queued` | when the user presses Resume |
+| "The model keeps failing…" *(limits fixes)* | worker: 5 résumés in a row with `MODEL_STOPPED` / `MODEL_UNREADABLE`; those 5 go back to `extracted` | when the user presses Resume |
 
-Automatic resume only applies to the three health-probe reasons (`AUTO_RESUME_REASONS`). A run paused by a crash or by the user never restarts on its own.
+Automatic resume only applies to the three health-probe reasons and "Disk is full" (`AUTO_RESUME_REASONS`). A run paused by a crash or by the user never restarts on its own.
+
+**At start-up** *(limits fixes)*: `engine/lock.py` allows one engine per data folder (a second exits with code 3; the app shows `Startup.ENGINE_LOCKED`), and `engine/backup.py` checks `atlas.db` with `PRAGMA quick_check`. A damaged file moves to `damaged/` and the newest good backup in `backups/` is restored (backups: at boot, hourly at most, and when a screening completes; newest 3 kept). Measured limits: `servicecap.md`.
 
 **Built in Phase 2 (`worker.py`):**
 - **Auto-resume survives a restart.** At boot the engine runs `Worker.recover()` once, then `run_waiting_to_resume(db)` picks the most recently paused run with an automatic reason and `Worker.attach(run_id)` starts the threads for it without changing its status; it resumes when the probe succeeds.

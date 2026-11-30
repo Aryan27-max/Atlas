@@ -35,7 +35,21 @@ export interface EngineOptions {
 }
 
 const ENGINE_DOWN = "Atlas's engine stopped and couldn't be restarted."
+/** Exit code of an engine that found another engine on its data folder (engine/server.py EXIT_LOCKED). */
+export const EXIT_LOCKED = 3
+// Fallback only: the engine prints its own wording (engine/errors.py Startup.ENGINE_LOCKED) on stderr.
+const ENGINE_LOCKED = 'Another copy of Atlas is already open on this computer. Quit it, then open Atlas again.'
 const ENGINE_BUSY = 'Atlas is starting. Try again in a moment.'
+
+/** The engine's own words for "another engine holds the data folder", from its last stderr line. */
+export function lockedMessage(stderr: string): string {
+  const line = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('Atlas engine: '))
+    .pop()
+  return line ? line.slice('Atlas engine: '.length) : ENGINE_LOCKED
+}
 
 /** How to start the engine: the repo's .venv in development, the bundled binary when packaged. */
 export function engineCommand(opts: {
@@ -182,7 +196,7 @@ export class EngineProcess extends EventEmitter {
       if (this.stderrTail.length > 50) this.stderrTail.shift()
     })
     child.on('error', () => this.exited(generation))
-    child.on('exit', () => this.exited(generation))
+    child.on('exit', (code) => this.exited(generation, code))
     this.readyTimer = setTimeout(() => {
       if (generation === this.generation && this.current.state !== 'ready') child.kill()
     }, this.opts.readyTimeoutMs)
@@ -208,13 +222,18 @@ export class EngineProcess extends EventEmitter {
     if (this.healthFailures >= 2) this.proc?.kill() // hung: the exit handler restarts it
   }
 
-  private exited(generation: number): void {
+  private exited(generation: number, code: number | null = null): void {
     if (generation !== this.generation) return
     this.clearTimers()
     this.proc = null
     this.port = null
     if (this.stopping) {
       this.setState({ state: 'stopped' })
+      return
+    }
+    if (code === EXIT_LOCKED) {
+      // Restarting can't help while the other engine holds the data folder.
+      this.setState({ state: 'failed', message: lockedMessage(this.stderr()) })
       return
     }
     const now = Date.now()

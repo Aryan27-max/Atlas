@@ -28,7 +28,7 @@ from typing import Any, Callable, Sequence, TextIO
 
 from engine.buckets import compute_buckets
 from engine.db import Database, DatabaseError, NotFoundError
-from engine.errors import AUTO_RESUME_REASONS
+from engine.errors import AUTO_RESUME_REASONS, Startup
 from engine.export import VIEWS, ExportError, export_csv
 from engine.extract.ocr import EasyOcrEngine
 from engine.extract.pdf import PdfExtractor
@@ -38,6 +38,7 @@ from engine.ingest.downloader import Downloader
 from engine.llm.client import DEFAULT_URL, OllamaClient, local_only
 from engine.llm.precheck import precheck
 from engine.llm.scorer import Scorer
+from engine.lock import DataDirLock
 from engine.logs import configure_logging, remove_logging
 from engine.worker import Worker
 
@@ -138,8 +139,15 @@ def main(
     except DatabaseError as exc:
         cli.say(f"The database couldn't be used: {exc}")
         return 1
+    except _DataDirBusy as exc:
+        cli.say(str(exc))
+        return 3
     finally:
         cli.close()
+
+
+class _DataDirBusy(RuntimeError):
+    """Another engine (the app, or another CLI) is using this data folder (engine/lock.py)."""
 
 
 class _Cli:
@@ -154,6 +162,7 @@ class _Cli:
         self.idle_interval = idle_interval
         self.db: Database | None = None
         self.log_handler: Any = None
+        self.lock: DataDirLock | None = None
 
     def say(self, text: str = "") -> None:
         self.out.write(text + "\n")
@@ -161,6 +170,10 @@ class _Cli:
 
     def open(self, data_dir: Path) -> Database:
         data_dir.mkdir(parents=True, exist_ok=True)
+        self.lock = DataDirLock(data_dir)
+        if not self.lock.acquire():
+            self.lock = None
+            raise _DataDirBusy(Startup.ENGINE_LOCKED)
         self.log_handler = configure_logging(data_dir)
         self.db = Database(data_dir / "atlas.db")
         return self.db
@@ -170,6 +183,8 @@ class _Cli:
             self.db.close()
         if self.log_handler is not None:
             remove_logging(self.log_handler)
+        if self.lock is not None:
+            self.lock.release()
 
     # ---- commands --------------------------------------------------------- #
 

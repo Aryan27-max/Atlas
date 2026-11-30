@@ -21,9 +21,21 @@ Whose problem is it? (§8)
 * anything else (a bug) → logged with a traceback, the candidate fails as
   retryable, the run goes on — unless the *same* bug hits 5 candidates in a
   row, then the run pauses instead of failing everyone.
+* Failures that look like the student's but, ``suspect_limit`` (5) in a row,
+  are the system's (``SUSPECT_REASONS``: downloads timing out on a connection
+  that is up but too slow, a model that keeps stopping or answering garbage)
+  → the run pauses (``SUSPECT_PAUSES``) and those students go back in the
+  queue, as if they had never failed.
+* Less than ``min_free_bytes`` (200 MB) free on the data folder's disk → the
+  run pauses "Disk is full" *before* anything fails to save, and continues by
+  itself once ``resume_free_bytes`` (300 MB) are free. If the disk filled up
+  anyway and even the pause can't be saved, ``unsaved_pause`` holds it in
+  memory so the app can still show it.
 
 Only runs paused for "No internet connection", "Connected to Wi-Fi that needs
-a sign-in page" or "Ollama isn't running" (``AUTO_RESUME_REASONS``) resume on their own, when the probe (polled every 5 s) says so. After an
+a sign-in page", "Ollama isn't running" or "Disk is full"
+(``AUTO_RESUME_REASONS``) resume on their own, when the probe (polled every
+5 s) or the free disk space says so. After an
 app restart, ``attach`` watches such a run again (``run_waiting_to_resume``).
 
 One worker processes one run at a time. Starting another run is refused
@@ -36,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -67,6 +80,20 @@ log = logging.getLogger("atlas.worker")
 WORKING_STATES = ("queued", "downloading", "downloaded", "extracted", "scoring")
 IN_FLIGHT_STATES = ("downloading", "downloaded", "scoring")
 DETACH_TIMEOUT = 10.0       # seconds to wait for the previous run's threads to finish their item
+
+# Per stage: failure reasons that, several in a row, mean the system is the
+# problem rather than the students (rule 5), and the pause that says so.
+SUSPECT_REASONS: dict[str, frozenset[str]] = {
+    "fetch": frozenset({Reason.TIMEOUT}),
+    "score": frozenset({Reason.MODEL_STOPPED, Reason.MODEL_UNREADABLE}),
+}
+SUSPECT_PAUSES = {"fetch": Pause.SLOW_INTERNET, "score": Pause.MODEL_FAILING}
+MIN_FREE_BYTES = 200 * 1024 * 1024       # below this, pause before saving anything fails
+RESUME_FREE_BYTES = 300 * 1024 * 1024    # above this, a "Disk is full" pause continues by itself
+
+
+def _free_bytes(path: Path) -> int:
+    return shutil.disk_usage(path).free
 
 
 class DownloaderLike(Protocol):
@@ -106,6 +133,11 @@ class Worker:
         idle_interval: float = 0.2,
         repeated_error_limit: int = 5,
         recheck_delay: float = 5.0,     # the probe's own rhythm (as poll_interval)
+        suspect_limit: int = 5,
+        min_free_bytes: int = MIN_FREE_BYTES,
+        resume_free_bytes: int = RESUME_FREE_BYTES,
+        free_bytes: Callable[[Path], int] = _free_bytes,
+        on_run_completed: Callable[[int], None] | None = None,
     ) -> None:
         self.db = db
         self.data_dir = Path(data_dir)
@@ -120,6 +152,11 @@ class Worker:
         self.idle_interval = idle_interval
         self.repeated_error_limit = repeated_error_limit
         self.recheck_delay = recheck_delay
+        self.suspect_limit = suspect_limit
+        self.min_free_bytes = min_free_bytes
+        self.resume_free_bytes = resume_free_bytes
+        self._free_bytes = free_bytes
+        self.on_run_completed = on_run_completed
 
         self._run_id: int | None = None
         self._scorer: ScorerLike | None = None
@@ -132,6 +169,10 @@ class Worker:
         self._recovered = False
         # Per stage: (signature of the last unexpected error, how many in a row).
         self._streaks: dict[str, tuple[tuple[str, ...] | None, int]] = {}
+        # Per stage: students failed in a row for a SUSPECT_REASONS reason.
+        self._suspects: dict[str, list[int]] = {}
+        # (run id, reason) of a pause the database couldn't save (disk full).
+        self._unsaved_pause: tuple[int, str] | None = None
         self._last_poll: float | None = None
 
     # ------------------------------------------------------------------ #
@@ -243,6 +284,15 @@ class Worker:
             except InvalidTransitionError:
                 pass
 
+    def unsaved_pause(self, run_id: int) -> str | None:
+        """The pause the database couldn't save for ``run_id`` (the disk is full), or ``None``.
+
+        The run's saved status still says "running"; the app shows this instead
+        until the run can save again."""
+        with self._state:
+            pause = self._unsaved_pause
+        return pause[1] if pause is not None and pause[0] == run_id else None
+
     def stop(self, timeout: float = 30.0) -> None:
         """Graceful shutdown (app quit): pause with "Atlas was closed", finish the
         current items, stop the threads. Anything still in flight after
@@ -281,6 +331,8 @@ class Worker:
         self._scorer = None
         with self._state:
             self._streaks.clear()
+            self._suspects.clear()
+            self._unsaved_pause = None
             self._last_poll = None
         self._stop.clear()
         self._threads = [
@@ -385,6 +437,13 @@ class Worker:
             return False
         if run["status"] != "running":
             return False
+        if self._disk_free() < self.min_free_bytes:
+            # Pause while the pause can still be saved; continues by itself (_maybe_auto_resume).
+            log.warning("run %d: only %d MB free on the disk", self._run_id, self._disk_free() // 2**20)
+            self._pause_system(Pause.DISK_FULL)
+            return False
+        with self._state:
+            self._unsaved_pause = None        # space again: the saved status is the truth
         with self._working("fetch"):
             candidate = self.db.claim_next_download(self._run_id, max_in_flight=self.prefetch)
             if candidate is not None:
@@ -613,7 +672,28 @@ class Worker:
     def _fail(self, stage: str, cid: int, kind: str, reason: str) -> None:
         self.db.mark_failed(cid, kind=kind, reason=reason)
         log.info("candidate %d: failed (%s): %s", cid, kind, reason)
-        self._success(stage)   # a *handled* failure breaks a run of unexpected errors
+        if kind == "retryable" and reason in SUSPECT_REASONS.get(stage, ()):
+            with self._state:
+                self._streaks.pop(stage, None)   # handled, so it breaks a run of unexpected errors
+            self._suspect(stage, cid)
+        else:
+            self._success(stage)   # a *handled* failure breaks a run of unexpected errors
+
+    def _suspect(self, stage: str, cid: int) -> None:
+        """Count a failure that may be the system's. ``suspect_limit`` in a row:
+        pause, and put those students back as if they had never failed."""
+        with self._state:
+            streak = self._suspects.setdefault(stage, [])
+            streak.append(cid)
+            if len(streak) < self.suspect_limit:
+                return
+            batch = list(streak)
+            streak.clear()
+        assert self._run_id is not None
+        log.warning("run %d: %d students in a row failed in %s for the same kind of reason; "
+                    "pausing and putting them back", self._run_id, len(batch), stage)
+        self._pause_system(SUSPECT_PAUSES[stage])          # first, so nobody claims them again
+        self.db.retry_failed(self._run_id, candidate_ids=batch)
 
     def _transient(self, stage: str, cid: int, exc: TransientError, give_back: Callable[[int], None]) -> None:
         what = exc.detail or exc.reason
@@ -671,6 +751,7 @@ class Worker:
     def _success(self, stage: str) -> None:
         with self._state:
             self._streaks.pop(stage, None)
+            self._suspects.pop(stage, None)
 
     # ------------------------------------------------------------------ #
     # Run status
@@ -687,14 +768,20 @@ class Worker:
                 log.warning("run %d paused: %s", run_id, reason)
                 with self._state:
                     self._last_poll = self._clock()
+                    self._unsaved_pause = None
         except InvalidTransitionError:
             pass   # another thread paused it first
 
     def _pause_quietly(self, reason: str) -> None:
+        assert self._run_id is not None
         try:
-            assert self._run_id is not None
             self._set_paused(self._run_id, reason)
         except (DatabaseError, sqlite3.Error):
+            # Nothing can be saved (disk full). Keep the pause in memory so the
+            # app shows why nothing moves; the loop keeps trying, and carries on
+            # by itself once there is space again.
+            with self._state:
+                self._unsaved_pause = (self._run_id, reason)
             log.error("could not record the pause (%s)", reason)
 
     def _maybe_auto_resume(self, run: dict[str, Any]) -> None:
@@ -707,13 +794,25 @@ class Worker:
                 return
             self._last_poll = now
         internet = reason in INTERNET_PAUSES
-        healthy = self._internet_problem() is None if internet else self.health.ollama_ok()
+        if reason == Pause.DISK_FULL:
+            healthy, what = self._disk_free() >= self.resume_free_bytes, "disk space"
+        elif internet:
+            healthy, what = self._internet_problem() is None, "internet"
+        else:
+            healthy, what = self.health.ollama_ok(), "Ollama"
         if healthy and not self._stop.is_set():
             try:
                 self.db.set_run_status(run["id"], "running")
-                log.info("run %d resumed automatically (%s is back)", run["id"], "internet" if internet else "Ollama")
+                log.info("run %d resumed automatically (%s is back)", run["id"], what)
             except InvalidTransitionError:
                 pass
+
+    def _disk_free(self) -> int:
+        """Free bytes on the data folder's disk; very large if it can't be read (never pause on a guess)."""
+        try:
+            return self._free_bytes(self.data_dir)
+        except OSError:
+            return 2**62
 
     def _maybe_complete(self) -> None:
         assert self._run_id is not None
@@ -725,8 +824,15 @@ class Worker:
                 self.db.set_run_status(self._run_id, "completed")
                 log.info("run %d completed: %s", self._run_id,
                          {k: v for k, v in counts.items() if v})
+            else:
+                return
         except InvalidTransitionError:
-            pass
+            return
+        if self.on_run_completed is not None:
+            try:
+                self.on_run_completed(self._run_id)
+            except Exception:  # noqa: BLE001 — a backup problem must never stop the worker
+                log.exception("run %d: the after-completion step failed", self._run_id)
 
     # ------------------------------------------------------------------ #
     # Start-up work
