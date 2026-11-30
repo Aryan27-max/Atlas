@@ -82,7 +82,7 @@ from engine.worker import WORKING_STATES, Worker, WorkerBusyError, run_waiting_t
 
 log = logging.getLogger("atlas.server")
 
-ENGINE_VERSION = "0.3.0"
+ENGINE_VERSION = "0.3.1"
 PRECHECK_SETTING = "model_prechecks"          # shared with the CLI
 PREFERENCES_SETTING = "preferences"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024

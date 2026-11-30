@@ -1,4 +1,4 @@
-# Atlas 0.3.0
+# Atlas 0.3.1
 
 Atlas screens student résumés on your own computer. You give it the student list (Excel or CSV), describe who you're looking for, and an AI model running on the same computer (through Ollama) reads each résumé and sorts the students into **Shortlisted**, **Cutoff** and **Rejected**, with the reasons. Nothing about the students is sent to an online AI service.
 
@@ -6,9 +6,9 @@ Atlas screens student résumés on your own computer. You give it the student li
 
 | Your computer | File |
 |---|---|
-| Windows 10 or 11 (64-bit) | `Atlas-Setup-0.3.0-x64.exe` |
-| Mac with Apple silicon (M1 or later) | `Atlas-0.3.0-arm64.dmg` |
-| Mac with an Intel processor | `Atlas-0.3.0-x64.dmg` |
+| Windows 10 or 11 (64-bit) | `Atlas-Setup-0.3.1-x64.exe` |
+| Mac with Apple silicon (M1 or later) | `Atlas-0.3.1-arm64.dmg` |
+| Mac with an Intel processor | `Atlas-0.3.1-x64.dmg` |
 
 Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple M…" means Apple silicon.
 
@@ -25,11 +25,17 @@ Follow **INSTALL.md**, attached to this release. In short:
 
 **Smart App Control.** On a Windows 11 PC with Smart App Control switched on, the installer may be blocked with no "Run anyway". Ask your IT contact; a signed version of Atlas is the lasting fix.
 
-## New in 0.3.0
-- **Input fields:** when you start a new screening, an **Input fields** box lists every column Atlas reads from the student list, which ones are required (RA number and résumé link), what each is for, and the other column names it accepts. Student lists can be CSV (.csv) or Excel (.xlsx); save an old .xls file as .xlsx first.
-- **Department filter:** on the Cutoffs page you now type the departments you want and press **Add**. Atlas checks each one against the student list (capitals, spaces and dots don't matter, so "cse" finds "C.S.E."). A department that isn't in the list is refused with a message, so you can't filter on a typo. Leave it empty to include every department.
+## New in 0.3.1
+This release makes long screenings safer. Each change comes from testing what happens when things go wrong in the middle of a screening.
+- **The AI model keeps failing:** if the model fails on five résumés in a row (usually because the computer is short of memory), Atlas now pauses and puts those students back in the queue. Before, it marked every remaining student as failed. Quit other large apps, then press **Resume**.
+- **Very slow internet:** if five résumé downloads in a row time out, Atlas pauses and puts those students back, instead of marking them failed one by one. Press **Resume** when the connection is better.
+- **Disk nearly full:** Atlas pauses with "Disk is full" when less than 200 MB is free, before anything can fail to save, and carries on by itself once you free some space. Before, the screening could look as if it was still running.
+- **Backups:** Atlas keeps backup copies of its data (the newest three), checks its data every time it starts, and puts back the latest backup if the data was damaged. Deleting a screening also removes it from the backups.
+- **One copy at a time:** a second copy of Atlas can't start while one is open. It says so, instead of the two interfering with each other.
+- **Long cells in the student list:** a very long cell no longer gets the whole file refused. Skills and hackathons longer than 1,000 characters are shortened, with a warning.
 
 ## Everything in Atlas
+- **Input fields and department filter** (0.3.0): the New screening screen lists every column Atlas reads; departments are typed and checked against the student list.
 - **Student lists:** Excel (.xlsx) and CSV student lists, checked before anything is saved.
 - **Private scoring:** résumés are downloaded and scored by a local AI model, with names, emails, phone numbers and RA numbers kept from the model.
 - **Results:** live cutoffs, a minimum number to shortlist, and moving students between groups by hand, with a note.
@@ -39,6 +45,7 @@ Follow **INSTALL.md**, attached to this release. In short:
 
 ## Known limitations
 - **Unsigned:** the first-launch warnings described above.
-- **Speed:** on a laptop without a suitable graphics chip, each résumé takes about 2–3 minutes, so 200 students is an overnight job.
+- **Speed:** on a laptop without a suitable graphics chip, each résumé takes about 2–3 minutes, so 200 students is an overnight job. On a recent Mac or a laptop with a graphics card, up to 1,000 students fit in an overnight screening.
+- **List size:** the student list can be up to 20 MB (about 130,000 rows as CSV). We recommend no more than 50,000 rows per file.
 - **Scanned résumés:** these (images, not text) are listed under **Needs attention** for a person to read.
 - **Ollama:** it is installed separately. Atlas finds and starts it, but never installs it.
