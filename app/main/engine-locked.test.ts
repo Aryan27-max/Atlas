@@ -5,7 +5,8 @@ import { EXIT_LOCKED, lockedMessage } from './engine'
 // (engine/lock.py); the app shows the engine's own words instead of restarting.
 describe('lockedMessage', () => {
   it('uses the message the engine printed', () => {
-    const stderr = 'some warning\nAtlas engine: Another copy of Atlas is already open on this computer. Quit it, then open Atlas again.\n'
+    const stderr =
+      'some warning\nAtlas engine: Another copy of Atlas is already open on this computer. Quit it, then open Atlas again.\n'
     expect(lockedMessage(stderr)).toBe(
       'Another copy of Atlas is already open on this computer. Quit it, then open Atlas again.',
     )
