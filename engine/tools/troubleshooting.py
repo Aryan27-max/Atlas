@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 
-from engine.errors import AUTO_RESUME_REASONS, Flag, Pause, Pull, Reason
+from engine.errors import AUTO_RESUME_REASONS, Flag, Pause, Pull, Reason, Startup
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "TROUBLESHOOTING.md"
 EXAMPLE_MODEL = "qwen3:8b"     # how messages that name a model are shown
@@ -59,10 +59,10 @@ HELP: dict[str, Help] = {
         "Open Ollama (the Start menu on Windows, Applications on a Mac). Atlas continues by itself once Ollama "
         "answers. If it keeps stopping, the computer may be short of memory: close other large programs."),
     "Pause.DISK_FULL": Help(
-        "The disk is full, so Atlas can't save downloads or results safely. It stopped before anything could "
-        "be damaged.",
-        "Free some space (empty the Recycle Bin or Trash, delete large files you don't need), then press "
-        "**Resume**. A screening needs a few hundred MB free; each résumé is deleted as soon as it has been read."),
+        "The disk is full, or nearly: less than 200 MB is free. Atlas stops before downloads or results could "
+        "fail to save, so nothing is damaged and no student is marked as failed.",
+        "Free some space (empty the Recycle Bin or Trash, delete large files you don't need). Atlas continues "
+        "by itself once 300 MB are free; each résumé is deleted as soon as it has been read."),
     "Pause.CLOSED": Help(
         "Atlas was closed, or the computer shut down or restarted, during a screening. Everything finished so "
         "far is saved.",
@@ -76,11 +76,40 @@ HELP: dict[str, Help] = {
         "this computer or with Atlas, not with the students, so Atlas paused instead of marking more students "
         "as failed. The student it was working on is put back in the queue.",
         f"Press **Resume** to try again. If it pauses again: {LOGS}"),
+    "Pause.SLOW_INTERNET": Help(
+        "Five résumé downloads in a row timed out, while the computer still seemed to be online. That is a "
+        "connection that is up but too slow (a crowded Wi-Fi, a weak mobile hotspot), not five students' "
+        "fault, so Atlas paused and put those five students back in the queue.",
+        "Move closer to the Wi-Fi, or use a faster connection, then press **Resume**."),
+    "Pause.MODEL_FAILING": Help(
+        "The AI model failed on five résumés in a row: it stopped mid-answer or gave answers that couldn't be "
+        "read. That is the model or the computer, usually too little free memory, not five students' fault, "
+        "so Atlas paused and put those five students back in the queue.",
+        "Quit other large apps (browsers with many tabs, video calls), then press **Resume**. If it pauses "
+        f"again, restart Ollama, or restart the computer. If it keeps happening: {LOGS}"),
     "Pause.model_missing": Help(
         "The model chosen for this screening was removed from Ollama after the screening started. Atlas keeps "
         "the same model for the whole screening, so every student is scored the same way.",
         f"Download the same model again (for example, in a terminal: `ollama pull {EXAMPLE_MODEL}`), then "
         "press **Resume**."),
+
+    # ---- start-up ---------------------------------------------------------- #
+    "Startup.ENGINE_LOCKED": Help(
+        "Atlas found another copy of itself already working with its data. Two copies would undo each "
+        "other's work, so this one doesn't start.",
+        "Quit the other copy of Atlas (on a Mac: the Dock or ⌘Q; on Windows: the taskbar), then open Atlas "
+        "again. If no copy is open, restart the computer."),
+    "Startup.DB_RESET": Help(
+        "Atlas checks its database every time it starts. This time the file was damaged (a disk problem, a "
+        "sync tool, or a copy that didn't finish), and there was no backup yet, so Atlas started afresh.",
+        "Run the screenings you need again. The damaged file is kept in the *damaged* folder of Atlas's data "
+        f"folder (Settings → About) in case someone can repair it. {LOGS}"),
+    "Startup.db_restored": Help(
+        "Atlas checks its database every time it starts. This time the file was damaged, so Atlas put back "
+        "its latest backup. Atlas makes a backup when it starts and whenever a screening finishes, and keeps "
+        "the newest three.",
+        "Check the screenings on the Welcome screen. Anything screened after the time shown needs to be run "
+        "again. The damaged file is kept in the *damaged* folder of Atlas's data folder (Settings → About)."),
 
     # ---- students: the link and the download ------------------------------ #
     "Reason.PRIVATE": Help(
@@ -183,6 +212,8 @@ SECTIONS: list[tuple[type, str, str]] = [
      "A pause is never the students' fault. Atlas stops, keeps everything it has done, and later continues "
      "from the same place: no one is lost and no one is screened twice. The reason is shown at the top of "
      "the Progress screen."),
+    (Startup, "When Atlas starts",
+     "Shown on the Welcome screen, or instead of it, when something was wrong as Atlas started."),
     (Reason, "When a student needs attention",
      "Results → **Needs attention** groups these students by reason, and says which of two kinds each reason "
      "is:\n\n"

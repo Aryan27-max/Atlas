@@ -416,18 +416,26 @@ class SystemProblemTests(WorkerTestCase):
         self.wait_until(lambda: self.status(run_id)[0] == "completed")
         self.assertEqual(self.counts(run_id), {"scored": 8})
 
-    def test_disk_full_pauses_and_waits_for_the_user(self) -> None:
+    def test_disk_full_pauses_until_there_is_space_again(self) -> None:
         run_id, _ = self.make_run(5)
-        self.downloader.actions[LINK.format(3)] = Once(SystemUnavailable(Pause.DISK_FULL))
-        worker = self.worker()
+        free = {"bytes": 10 * 2**30}
+
+        def fill_the_disk() -> None:                         # candidate 3's download fills the disk
+            free["bytes"] = 50 * 2**20
+            raise SystemUnavailable(Pause.DISK_FULL)
+
+        self.downloader.actions[LINK.format(3)] = fill_the_disk
+        worker = self.worker(free_bytes=lambda _path: free["bytes"])
         worker.start(run_id)
         self.wait_until(lambda: self.status(run_id) == ("paused", Pause.DISK_FULL))
         self.clock.advance(60.0)
         time.sleep(0.1)
-        self.assertEqual(self.status(run_id)[0], "paused")          # never resumes on its own
+        self.assertEqual(self.status(run_id)[0], "paused")          # not while the disk is still full
         self.assertNotIn("failed", self.counts(run_id))
-        worker.resume(run_id)
-        self.wait_until(lambda: self.status(run_id)[0] == "completed")
+        self.downloader.actions.pop(LINK.format(3))
+        free["bytes"] = 400 * 2**20                                  # space again (above 300 MB)
+        self.clock.advance(5.0)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed", what="resumes by itself")
         self.assertEqual(self.counts(run_id), {"scored": 5})
 
     def test_transient_error_with_healthy_probe_fails_only_that_candidate(self) -> None:
@@ -703,6 +711,150 @@ class FilterTests(WorkerTestCase):
             "RA2": "CGPA 6.9 is below the minimum of 7.5.",
             "RA3": "Department ECE isn't one of the selected departments (CSE, IT).",
         })
+
+
+# --------------------------------------------------------------------------- #
+# 9. Failures that are the system's, though each looks like the student's
+# --------------------------------------------------------------------------- #
+
+
+class SystemLooksLikeStudentTests(WorkerTestCase):
+    """Limits test, 29 Nov 2026: a model that failed on every résumé, or a
+    connection too slow for any download, marked every student failed."""
+
+    def test_a_model_that_keeps_failing_pauses_and_puts_the_students_back(self) -> None:
+        run_id, ids = self.make_run(8)
+        broken = {"on": True}
+
+        def action(cid: int) -> None:
+            if broken["on"]:
+                raise CandidateError("retryable", Reason.MODEL_UNREADABLE)
+            return None
+
+        self.scorer.action = action
+        worker = self.worker()
+        worker.start(run_id)
+        self.wait_until(lambda: self.status(run_id) == ("paused", Pause.MODEL_FAILING), what="model pause")
+        self.assertTrue(worker.wait_idle(5))
+        counts = self.counts(run_id)
+        self.assertNotIn("failed", counts)                  # the five went back, as if they never failed
+        self.assertNotIn("scored", counts)
+        self.assertEqual(self.scorer.calls, 5)
+        for cid in ids[:5]:
+            candidate = self.db.get_candidate(cid)
+            self.assertEqual(candidate["state"], "extracted")   # no new download needed
+            self.assertIsNone(candidate["failure_reason"])
+        broken["on"] = False
+        worker.resume(run_id)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed")
+        self.assertEqual(self.counts(run_id), {"scored": 8})
+
+    def test_a_model_that_stops_mid_answer_counts_too(self) -> None:
+        run_id, _ = self.make_run(7)
+        self.scorer.action = lambda cid: (_ for _ in ()).throw(
+            TransientError("ollama", Reason.MODEL_STOPPED, "fake: runner terminated"))
+        self.worker().start(run_id)                         # Ollama itself answers: probe healthy
+        self.wait_until(lambda: self.status(run_id) == ("paused", Pause.MODEL_FAILING), what="model pause")
+        self.assertNotIn("failed", self.counts(run_id))
+
+    def test_downloads_timing_out_on_a_slow_connection_pause(self) -> None:
+        run_id, ids = self.make_run(8)
+        slow = {"on": True}
+
+        def maybe_slow() -> None:
+            if slow["on"]:
+                raise TransientError("internet", Reason.TIMEOUT, "fake: read timeout")
+
+        for i in range(1, 9):
+            self.downloader.actions[LINK.format(i)] = maybe_slow
+        worker = self.worker()
+        worker.start(run_id)                                # the probe says the internet is fine
+        self.wait_until(lambda: self.status(run_id) == ("paused", Pause.SLOW_INTERNET), what="slow pause")
+        self.assertTrue(worker.wait_idle(5))
+        self.assertNotIn("failed", self.counts(run_id))
+        self.assertEqual({self.db.get_candidate(c)["state"] for c in ids[:5]}, {"queued"})
+        slow["on"] = False
+        worker.resume(run_id)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed")
+        self.assertEqual(self.counts(run_id), {"scored": 8})
+
+    def test_real_student_failures_with_successes_between_them_still_fail(self) -> None:
+        run_id, ids = self.make_run(10)
+        bad = set(ids[:4]) | set(ids[5:9])                  # ids[4] succeeds: the streak never reaches 5
+        self.scorer.action = lambda cid: (_ for _ in ()).throw(
+            CandidateError("retryable", Reason.MODEL_UNREADABLE)) if cid in bad else None
+        self.worker().start(run_id)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed")
+        self.assertEqual(self.counts(run_id), {"scored": 2, "failed": 8})
+
+    def test_other_student_problems_break_the_streak(self) -> None:
+        run_id, _ = self.make_run(9)
+        for i in (1, 2, 3, 4, 6, 7, 8, 9):
+            self.downloader.actions[LINK.format(i)] = TransientError("internet", Reason.TIMEOUT, "fake: timeout")
+        self.downloader.actions[LINK.format(5)] = CandidateError("permanent", Reason.PRIVATE)  # Drive answered
+        self.worker().start(run_id)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed")
+        self.assertEqual(self.counts(run_id), {"failed": 9})
+
+
+class DiskSpaceTests(WorkerTestCase):
+    def test_low_disk_pauses_before_anything_fails_then_continues_by_itself(self) -> None:
+        run_id, _ = self.make_run(4)
+        free = {"bytes": 150 * 2**20}                        # under 200 MB
+        worker = self.worker(free_bytes=lambda _path: free["bytes"])
+        with self.assertLogs("atlas.worker", level="WARNING"):
+            worker.start(run_id)
+            self.wait_until(lambda: self.status(run_id) == ("paused", Pause.DISK_FULL), what="disk pause")
+        self.assertEqual(self.downloader.calls, [])         # stopped before the first download
+        free["bytes"] = 250 * 2**20                          # between the thresholds: still waits
+        self.clock.advance(5.0)
+        time.sleep(0.1)
+        self.assertEqual(self.status(run_id)[0], "paused")
+        free["bytes"] = 2 * 2**30
+        self.clock.advance(5.0)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed", what="resumes by itself")
+        self.assertEqual(self.counts(run_id), {"scored": 4})
+
+    def test_a_pause_the_full_disk_cannot_save_is_still_reported(self) -> None:
+        import sqlite3
+        run_id, _ = self.make_run(3)
+        full = sqlite3.OperationalError("database or disk is full")
+        worker = self.worker(poll_interval=0.01)
+        real_status = self.db.set_run_status
+        with patch.object(self.db, "claim_next_download", side_effect=full), \
+                patch.object(self.db, "set_run_status", side_effect=lambda *a, **k: (
+                    real_status(*a, **k) if a[1] == "running" and self.db.get_run(a[0])["status"] == "draft"
+                    else (_ for _ in ()).throw(full))), \
+                self.assertLogs("atlas.worker", level="ERROR"):
+            worker.start(run_id)
+            self.wait_until(lambda: worker.unsaved_pause(run_id) == Pause.DISK_FULL, what="unsaved pause")
+            self.assertEqual(self.status(run_id)[0], "running")     # what the database still says
+            self.assertIsNone(worker.unsaved_pause(run_id + 1))
+        self.wait_until(lambda: self.status(run_id)[0] == "completed", what="carries on once it can save")
+        self.assertIsNone(worker.unsaved_pause(run_id))
+        self.assertEqual(self.counts(run_id), {"scored": 3})
+
+
+class CompletionHookTests(WorkerTestCase):
+    def test_the_hook_runs_once_when_a_run_completes(self) -> None:
+        run_id, _ = self.make_run(3)
+        seen: list[int] = []
+        self.worker(on_run_completed=seen.append).start(run_id)
+        self.wait_until(lambda: self.status(run_id)[0] == "completed")
+        self.wait_until(lambda: seen == [run_id], what="hook")
+        time.sleep(0.05)
+        self.assertEqual(seen, [run_id])
+
+    def test_a_failing_hook_never_stops_the_worker(self) -> None:
+        run_id, _ = self.make_run(2)
+
+        def broken(_run_id: int) -> None:
+            raise OSError("backup folder is read-only")
+
+        with self.assertLogs("atlas.worker", level="ERROR"):
+            self.worker(on_run_completed=broken).start(run_id)
+            self.wait_until(lambda: self.status(run_id)[0] == "completed")
+            time.sleep(0.05)
 
 
 if __name__ == "__main__":

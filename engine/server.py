@@ -49,6 +49,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from engine import api_models as m
+from engine.backup import BACKUP_DIR, BOOT_BACKUP_EVERY, DAMAGED_DIR, make_backup, newest_backup_age, open_checked
 from engine.buckets import BucketResult, Placement, compute_buckets
 from engine.db import (
     Database,
@@ -58,7 +59,7 @@ from engine.db import (
     RunLockedError,
 )
 from engine.db import ValidationError as DbValidationError
-from engine.errors import AUTO_RESUME_REASONS, Api, Pull, PullError, SystemUnavailable
+from engine.errors import AUTO_RESUME_REASONS, Api, Pull, PullError, Startup, SystemUnavailable
 from engine.estimate import TIMING_SETTING, estimate
 from engine.export import ExportError, export_csv
 from engine.extract.ocr import EasyOcrEngine
@@ -75,15 +76,18 @@ from engine.hardware import Hardware
 from engine.hardware import profile as hardware_profile
 from engine.ollama_setup import OllamaInstall, find_ollama, start_ollama
 from engine.llm.scorer import Scorer
+from engine.lock import DataDirLock
 from engine.logs import configure_logging
 from engine.worker import WORKING_STATES, Worker, WorkerBusyError, run_waiting_to_resume
 
 log = logging.getLogger("atlas.server")
 
-ENGINE_VERSION = "0.3.0"
+ENGINE_VERSION = "0.3.1"
 PRECHECK_SETTING = "model_prechecks"          # shared with the CLI
 PREFERENCES_SETTING = "preferences"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+LOCK_WAIT_SECONDS = 15.0     # how long a new engine waits for an old one on the same data folder to exit
+EXIT_LOCKED = 3              # exit code: another engine holds the data folder (the app shows Startup.ENGINE_LOCKED)
 UPLOAD_SUFFIXES = (".csv", ".txt", ".tsv", ".xlsx", ".xlsm", ".xls")
 SUGGESTED_MODELS = ("qwen3:8b", "qwen3:4b", "llama3.1:8b", "gemma3:4b")
 NOT_CHECKED = "Not tested on this computer yet."
@@ -161,7 +165,8 @@ class Engine:
         self.uploads_dir = self.data_dir / "uploads"
         self.exports_dir = self.data_dir / "exports"
         self.logs_dir = self.data_dir / "logs"
-        self.db = Database(self.data_dir / "atlas.db")
+        # Checked first: a damaged file is set aside and the newest good backup restored.
+        self.db, self.database_notice = open_checked(self.data_dir / "atlas.db")
         self.client = OllamaClient(ollama_url)
         self.worker = Worker(
             self.db, self.data_dir,
@@ -171,6 +176,7 @@ class Engine:
             self.options.health or HealthProbe(ollama=self.client),
             poll_interval=self.options.poll_interval,
             idle_interval=self.options.idle_interval,
+            on_run_completed=lambda _run_id: self.backup(),
         )
         self.events = AppEvents()
         self.request_exit: Callable[[], None] = lambda: None
@@ -191,6 +197,9 @@ class Engine:
         report = self.worker.recover()
         for folder in (self.uploads_dir, self.exports_dir):
             _empty_folder(folder)
+        age = newest_backup_age(self.data_dir)
+        if (age is None or age >= BOOT_BACKUP_EVERY) and self.db.list_runs():
+            self.backup()
         waiting = run_waiting_to_resume(self.db)
         if waiting is not None:
             self.worker.attach(waiting)
@@ -232,14 +241,21 @@ class Engine:
             except Exception:  # noqa: BLE001 — the DB may be closing; try again next tick
                 continue
             for run in runs:
-                current = (run["status"], run["pause_reason"])
+                status, reason, auto_resume = self._shown_status(run)
+                current = (status, reason)
                 if self._statuses.get(run["id"]) != current:
                     self._statuses[run["id"]] = current
                     self.events.publish("run_status", {
-                        "run_id": run["id"], "name": run["name"], "status": run["status"],
-                        "pause_reason": run["pause_reason"],
-                        "auto_resume": run["status"] == "paused" and run["pause_reason"] in AUTO_RESUME_REASONS,
+                        "run_id": run["id"], "name": run["name"], "status": status,
+                        "pause_reason": reason, "auto_resume": auto_resume,
                     })
+
+    def _shown_status(self, run: dict[str, Any]) -> tuple[str, str | None, bool]:
+        """Status, pause reason and auto-resume as the app shows them: the saved
+        ones, or a pause the disk was too full to save (``Worker.unsaved_pause``)."""
+        unsaved = self.worker.unsaved_pause(run["id"]) if run["status"] == "running" else None
+        status, reason = ("paused", unsaved) if unsaved else (run["status"], run["pause_reason"])
+        return status, reason, status == "paused" and reason in AUTO_RESUME_REASONS
 
     # ---- system and models ------------------------------------------------ #
 
@@ -258,7 +274,18 @@ class Engine:
             ollama=m.OllamaStatusOut(running=running, url=self.client.base_url, version=version, installed=on_disk),
             models_installed=installed,
             hardware=m.HardwareOut(**self.hardware().as_dict()),
+            database_notice=self.database_notice,
         )
+
+    def backup(self) -> None:
+        """A checked copy of atlas.db in the backups folder (engine/backup.py)."""
+        make_backup(self.db, self.data_dir)
+
+    def replace_backups(self) -> None:
+        """After a screening is deleted: no backup may still hold it, so start them afresh."""
+        _empty_folder(self.data_dir / BACKUP_DIR)
+        if self.db.list_runs():
+            self.backup()
 
     def hardware(self) -> Hardware:
         return hardware_profile(self.client)
@@ -369,9 +396,10 @@ class Engine:
         counts = self.db.state_counts(run["id"])
         with self._uploads_lock:
             has_upload = run["id"] in self._uploads
+        status, reason, auto_resume = self._shown_status(run)
         return m.RunOut(
-            id=run["id"], name=run["name"], status=run["status"], pause_reason=run["pause_reason"],
-            auto_resume=run["status"] == "paused" and run["pause_reason"] in AUTO_RESUME_REASONS,
+            id=run["id"], name=run["name"], status=status, pause_reason=reason,  # type: ignore[arg-type]
+            auto_resume=auto_resume,
             created_at=run["created_at"], updated_at=run["updated_at"], started_at=run["started_at"],
             completed_at=run["completed_at"], model_name=run["model_name"], criteria_prompt=run["criteria_prompt"],
             shortlist_cutoff=run["shortlist_cutoff"], maybe_cutoff=run["maybe_cutoff"],
@@ -430,6 +458,7 @@ class Engine:
         for pdf in pdfs:
             _unlink(pdf)
         self.db.vacuum()
+        self.replace_backups()     # older backups still hold the deleted screening
 
     def delete_all(self) -> None:
         runs = self.db.list_runs()
@@ -442,8 +471,10 @@ class Engine:
             self.db.delete_run(run["id"])
         self.db.clear_settings()
         self.db.vacuum()
-        for folder in (self.uploads_dir, self.exports_dir, self.data_dir / "downloads"):
+        for folder in (self.uploads_dir, self.exports_dir, self.data_dir / "downloads",
+                       self.data_dir / BACKUP_DIR, self.data_dir / DAMAGED_DIR):
             _empty_folder(folder)
+        self.database_notice = None
         _clear_logs(self.logs_dir)
         log.info("all data deleted")
 
@@ -588,9 +619,10 @@ class Engine:
         activity = [m.ActivityOut(stage=stage_of[c["state"]], candidate_id=c["id"], ra_number=c["ra_number"])  # type: ignore[arg-type]
                     for c in self.db.list_candidates(run_id, states=list(stage_of))]
         failures = _failure_groups(self.db.list_candidates(run_id, states=["failed"]))
+        status, reason, auto_resume = self._shown_status(run)
         return m.ProgressOut(
-            run_id=run_id, name=run["name"], status=run["status"], pause_reason=run["pause_reason"],
-            auto_resume=run["status"] == "paused" and run["pause_reason"] in AUTO_RESUME_REASONS,
+            run_id=run_id, name=run["name"], status=status, pause_reason=reason,  # type: ignore[arg-type]
+            auto_resume=auto_resume,
             total=sum(counts.values()), done=counts["scored"] + counts["failed"] + counts["filtered"],
             counts=m.CountsOut(**counts),
             stages=m.StagesOut(waiting=counts["queued"], downloading=counts["downloading"],
@@ -1404,6 +1436,12 @@ def main(argv: list[str] | None = None, *, options: EngineOptions | None = None)
     import uvicorn  # the only place the HTTP server is needed
 
     args.data_dir.mkdir(parents=True, exist_ok=True)
+    # One engine per data folder (engine/lock.py). Wait a little: an engine the
+    # app just asked to stop may still be finishing.
+    lock = DataDirLock(args.data_dir)
+    if not lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        print(f"Atlas engine: {Startup.ENGINE_LOCKED}", file=sys.stderr)
+        return EXIT_LOCKED
     handler = configure_logging(args.data_dir)
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         logger = logging.getLogger(name)
@@ -1450,6 +1488,7 @@ def main(argv: list[str] | None = None, *, options: EngineOptions | None = None)
         server.run(sockets=[sock])
     finally:
         engine.shutdown()
+        lock.release()
     return 0
 
 

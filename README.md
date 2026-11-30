@@ -345,8 +345,8 @@ Details for the firm and its legal team: [docs/DATA_HANDLING.md](docs/DATA_HANDL
 ## Testing
 | Suite | Count | Command |
 |---|---|---|
-| Engine (unittest) | 432 (1 skipped: OCR, which the shipped app doesn't include) | `python -m unittest discover -s engine/tests -t .` |
-| App unit tests (Vitest) | 253 | `cd app; npm test` |
+| Engine (unittest) | 460 (1 skipped: OCR, which the shipped app doesn't include) | `python -m unittest discover -s engine/tests -t .` |
+| App unit tests (Vitest) | 256 | `cd app; npm test` |
 | End to end (Playwright, the real app against local stubs) | 69, plus 2 that need a packaged build or an install | `cd app; npm run e2e` |
 
 - **Both kill tests** run in every engine suite: `test_kill` kills a database writer 20 times and `test_worker_kill` kills the real worker 20 times; both check the database's integrity and that no work is lost or duplicated.
@@ -368,6 +368,7 @@ Details for the firm and its legal team: [docs/DATA_HANDLING.md](docs/DATA_HANDL
 |---|---|
 | [START_CMDS.md](START_CMDS.md) | Every command: setup, development, demo, tests, builds |
 | [docs/INSTALL.md](docs/INSTALL.md) | Recruiters: installing Ollama and Atlas, first run, overnight checklist |
+| [servicecap.md](servicecap.md) | How many students and résumés Atlas handles, how long it takes, every limit, and what each failure does |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Every message Atlas shows, what it means, what to do (generated from the code) |
 | [docs/DATA_HANDLING.md](docs/DATA_HANDLING.md) | What happens to student data, for the firm's legal team |
 | [docs/SIGNING.md](docs/SIGNING.md) | Code signing: what to buy, how to add it |

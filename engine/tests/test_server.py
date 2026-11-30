@@ -882,5 +882,26 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(self.proc.wait(15), 0)
 
 
+class UnsavedPauseTests(ServerTestCase):
+    """Limits test, 29 Nov 2026: with the disk full, the pause couldn't be saved
+    and the app showed "running" with no explanation."""
+
+    def test_a_pause_the_disk_was_too_full_to_save_is_what_the_app_sees(self) -> None:
+        run_id = self.ready_run([70, 60])
+        self.engine.db.set_run_status(run_id, "running")
+        with mock.patch.object(self.engine.worker, "unsaved_pause",
+                          side_effect=lambda rid: Pause.DISK_FULL if rid == run_id else None):
+            run = self.client.get(f"/runs/{run_id}").json()
+            progress = self.client.get(f"/runs/{run_id}/progress").json()
+        for body in (run, progress):
+            self.assertEqual((body["status"], body["pause_reason"], body["auto_resume"]),
+                             ("paused", Pause.DISK_FULL, True))
+        self.assertEqual(self.client.get(f"/runs/{run_id}").json()["status"], "running")   # saved status otherwise
+        self.engine.db.set_run_status(run_id, "paused", reason=Pause.BY_USER)
+
+    def test_system_has_no_database_notice_normally(self) -> None:
+        self.assertIsNone(self.client.get("/system").json()["database_notice"])
+
+
 if __name__ == "__main__":
     unittest.main()

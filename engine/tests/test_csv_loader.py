@@ -11,6 +11,7 @@ from engine import db as db_module
 from engine.db import Database
 from engine.ingest.csv_loader import (
     ACCEPTED_FILE_TYPES,
+    CLAIM_CHARS,
     FIELDS,
     LABELS,
     REQUIRED,
@@ -143,6 +144,27 @@ class FileLevelTests(CsvTestCase):
     def test_missing_file(self) -> None:
         report = load_csv(self.dir / "nope.csv")
         self.assertEqual(self.codes(report.file_errors), ["unreadable"])
+
+    def test_one_very_long_cell_no_longer_rejects_the_file(self) -> None:
+        # Limits test, 29 Nov 2026: a cell over 131,072 characters made the whole
+        # file "not a valid CSV".
+        essay = "Built many things. " * 20_000                      # ~380,000 characters
+        rows = [f'Student {i},RA{i:04d},8.5,s{i}@example.com,A,CSE,9876543210,,"{essay if i == 2 else "Python"}",'
+                f"{drive(i)}" for i in range(1, 4)]
+        report = load_csv(self.write("\n".join([HEADER, *rows]) + "\n"))
+        self.assertTrue(report.ok, report.file_errors)
+        self.assertEqual(len(report.rows), 3)
+        skills = {r["ra_number"]: r["skills"] for r in report.rows}
+        self.assertEqual(skills["RA0002"], essay[:CLAIM_CHARS].rstrip())   # cut to the limit
+        self.assertEqual(skills["RA0001"], "Python")
+        self.assertEqual(self.row_warnings(report), [("RA0002", "claim_too_long")])
+        self.assertIn("skills or hackathons cut to 1,000 characters", render_report(report))
+
+    def test_a_claim_of_exactly_the_limit_is_kept_whole(self) -> None:
+        claim = "x" * CLAIM_CHARS
+        report = load_csv(self.write(f"{HEADER}\nA,RA0001,8,a@example.com,A,CSE,9876543210,{claim},Python,{drive(1)}\n"))
+        self.assertEqual(report.rows[0]["hackathons"], claim)
+        self.assertEqual(self.row_warnings(report), [])
 
 
 class EncodingAndDelimiterTests(CsvTestCase):

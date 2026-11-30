@@ -23,6 +23,8 @@ Everything Atlas keeps is in its data folder:
 | Your criteria, cutoffs, moves ("Moved by you") and settings | `atlas.db` | until you delete the screening or all data |
 | Downloaded résumé PDFs | `downloads/` | deleted as soon as their text is saved; at most about 2 at a time |
 | The uploaded list file | `uploads/` | until the screening starts or is cancelled |
+| Backup copies of `atlas.db` (the same student details and résumé text) | `backups/` | the newest 3; made when Atlas starts (at most hourly) and when a screening completes, so a damaged database can be restored. Deleting a screening replaces them, so no backup keeps a deleted screening |
+| A damaged `atlas.db`, if Atlas ever finds one at start-up | `damaged/` | kept for repair until you delete all data; Atlas restores the newest backup instead |
 | A technical log | `logs/engine.log` | rotated; **contains no résumé text, names, emails or phones**. Students are identified by RA number |
 | CSV exports | wherever you choose to save them | you control these files; Atlas never deletes them |
 
@@ -54,7 +56,7 @@ Atlas has a built-in check for this. `leak_check` counts identity words in what 
 
 ## 4. Deleting data
 - **One screening:** Settings → Data → **Delete** next to the screening. Its students, résumé text, scores and history are removed, and the database is compacted so the space is freed.
-- **Everything:** Settings → Data → **Delete all data…** (you type DELETE to confirm). Removes every screening, uploaded file, downloaded résumé, log and setting.
+- **Everything:** Settings → Data → **Delete all data…** (you type DELETE to confirm). Removes every screening, uploaded file, downloaded résumé, backup, damaged copy, log and setting.
 - **CSV exports** you saved elsewhere are not touched by either. Delete them yourself.
 - **Uninstalling Atlas keeps the data folder**, so reinstalling doesn't lose work. To remove everything, use **Delete all data** first, or delete the folder above after uninstalling.
 - There is currently **no "delete one student"** button. To remove one person's data, delete the screening they're in.

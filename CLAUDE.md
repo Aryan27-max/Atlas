@@ -44,6 +44,7 @@ atlas/
 ├── PLAN.md              ← phases, steps, exit criteria, design rules
 ├── README.md            ← the project for a newcomer: features, Mermaid system design, status
 ├── START_CMDS.md        ← every command: setup, dev, demo, tests, builds (verified by running them)
+├── servicecap.md        ← measured limits: list size, run time, résumés, model, disk, what each failure does
 ├── LICENSE              ← proprietary, © 2026 Aryan Gupta
 ├── THIRD_PARTY_NOTICES.md ← shipped dependencies + licences; packaging/check_licenses.py keeps it honest
 ├── prompts/             ← execution prompts per phase (phase1.md, …)
@@ -57,6 +58,8 @@ atlas/
 ├── Public_assets/       ← the supplied brand SVGs, unmodified, never edit (Apple trademarks; the app uses sanitised copies)
 ├── engine/              ← Python: all logic
 │   ├── db.py            ← SQLite, state machine, crash recovery        [done]
+│   ├── backup.py        ← checked backups of atlas.db; damaged file → set aside + restore [done]
+│   ├── lock.py          ← one engine per data folder (OS file lock; second engine exits 3) [done]
 │   ├── buckets.py       ← view-time bucketing, min fill, ties          [done]
 │   ├── errors.py        ← CandidateError / SystemUnavailable / TransientError + all recruiter wording [done]
 │   ├── ingest/          ← csv_loader.py (.csv + .xlsx), links.py, downloader.py [done]

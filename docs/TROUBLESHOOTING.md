@@ -36,11 +36,11 @@ A pause is never the students' fault. Atlas stops, keeps everything it has done,
 
 ### Disk is full
 
-*Waits for you to press **Resume**.*
+*Continues by itself when the problem is gone.*
 
-**What it means:** The disk is full, so Atlas can't save downloads or results safely. It stopped before anything could be damaged.
+**What it means:** The disk is full, or nearly: less than 200 MB is free. Atlas stops before downloads or results could fail to save, so nothing is damaged and no student is marked as failed.
 
-**What to do:** Free some space (empty the Recycle Bin or Trash, delete large files you don't need), then press **Resume**. A screening needs a few hundred MB free; each résumé is deleted as soon as it has been read.
+**What to do:** Free some space (empty the Recycle Bin or Trash, delete large files you don't need). Atlas continues by itself once 300 MB are free; each résumé is deleted as soon as it has been read.
 
 ### Atlas was closed
 
@@ -66,6 +66,22 @@ A pause is never the students' fault. Atlas stops, keeps everything it has done,
 
 **What to do:** Press **Resume** to try again. If it pauses again: Settings → About → **Open logs folder**, and send `engine.log` to whoever looks after Atlas. It contains no résumé text and no student details.
 
+### Résumé downloads keep timing out. The internet may be too slow. Press Resume to try again.
+
+*Waits for you to press **Resume**.*
+
+**What it means:** Five résumé downloads in a row timed out, while the computer still seemed to be online. That is a connection that is up but too slow (a crowded Wi-Fi, a weak mobile hotspot), not five students' fault, so Atlas paused and put those five students back in the queue.
+
+**What to do:** Move closer to the Wi-Fi, or use a faster connection, then press **Resume**.
+
+### The model keeps failing. Quit other large apps to free memory, then press Resume.
+
+*Waits for you to press **Resume**.*
+
+**What it means:** The AI model failed on five résumés in a row: it stopped mid-answer or gave answers that couldn't be read. That is the model or the computer, usually too little free memory, not five students' fault, so Atlas paused and put those five students back in the queue.
+
+**What to do:** Quit other large apps (browsers with many tabs, video calls), then press **Resume**. If it pauses again, restart Ollama, or restart the computer. If it keeps happening: Settings → About → **Open logs folder**, and send `engine.log` to whoever looks after Atlas. It contains no résumé text and no student details.
+
 ### The model "qwen3:8b" is no longer installed in Ollama. Install it again, then press Resume.
 
 *Waits for you to press **Resume**.*
@@ -73,6 +89,28 @@ A pause is never the students' fault. Atlas stops, keeps everything it has done,
 **What it means:** The model chosen for this screening was removed from Ollama after the screening started. Atlas keeps the same model for the whole screening, so every student is scored the same way.
 
 **What to do:** Download the same model again (for example, in a terminal: `ollama pull qwen3:8b`), then press **Resume**.
+
+## When Atlas starts
+
+Shown on the Welcome screen, or instead of it, when something was wrong as Atlas started.
+
+### Another copy of Atlas is already open on this computer. Quit it, then open Atlas again.
+
+**What it means:** Atlas found another copy of itself already working with its data. Two copies would undo each other's work, so this one doesn't start.
+
+**What to do:** Quit the other copy of Atlas (on a Mac: the Dock or ⌘Q; on Windows: the taskbar), then open Atlas again. If no copy is open, restart the computer.
+
+### Atlas's database was damaged and there was no backup, so Atlas started with an empty one. The damaged copy was kept in the “damaged” folder of Atlas's data folder.
+
+**What it means:** Atlas checks its database every time it starts. This time the file was damaged (a disk problem, a sync tool, or a copy that didn't finish), and there was no backup yet, so Atlas started afresh.
+
+**What to do:** Run the screenings you need again. The damaged file is kept in the *damaged* folder of Atlas's data folder (Settings → About) in case someone can repair it. Settings → About → **Open logs folder**, and send `engine.log` to whoever looks after Atlas. It contains no résumé text and no student details.
+
+### Atlas's database was damaged, so it was restored from the backup made on qwen3:8b. Screenings after that need to be run again. The damaged copy was kept in the “damaged” folder of Atlas's data folder.
+
+**What it means:** Atlas checks its database every time it starts. This time the file was damaged, so Atlas put back its latest backup. Atlas makes a backup when it starts and whenever a screening finishes, and keeps the newest three.
+
+**What to do:** Check the screenings on the Welcome screen. Anything screened after the time shown needs to be run again. The damaged file is kept in the *damaged* folder of Atlas's data folder (Settings → About).
 
 ## When a student needs attention
 

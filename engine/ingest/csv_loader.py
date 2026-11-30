@@ -129,6 +129,14 @@ _BLANK_TOKENS = frozenset({"", "na", "n/a", "-", "--", "nil", "none", "null", "n
 # How many rows are listed by number in the report before "…".
 _REPORT_ROW_LIMIT = 10
 
+# Python's csv module refuses any cell over 131,072 characters, which made one
+# long pasted cell reject the whole file as "not a valid CSV". The upload limit
+# (20 MB) already bounds the file, so it bounds a cell too.
+CSV_CELL_LIMIT = 20 * 1024 * 1024
+# The student's own claims go into the model's prompt; a pasted essay there
+# would crowd out the résumé. Longer values are cut, with a warning.
+CLAIM_CHARS = 1000
+
 
 # --------------------------------------------------------------------------- #
 # Report
@@ -284,6 +292,8 @@ def _load_csv_bytes(report: PreflightReport, raw: bytes) -> PreflightReport:
 
     delimiter = _sniff_delimiter(text)
     report.delimiter = delimiter
+    if csv.field_size_limit() < CSV_CELL_LIMIT:
+        csv.field_size_limit(CSV_CELL_LIMIT)
     try:
         records = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
     except csv.Error:
@@ -482,8 +492,8 @@ def _read_rows(
             "cgpa": cgpa,
             "section": cell("section"),
             "department": " ".join(cell("department").split()),
-            "hackathons": cell("hackathons"),
-            "skills": cell("skills"),
+            "hackathons": _claim(report, row_number, ra, "hackathons", cell("hackathons")),
+            "skills": _claim(report, row_number, ra, "skills", cell("skills")),
             "resume_link": link,
         })
 
@@ -510,6 +520,7 @@ _REPORT_LINES: tuple[tuple[str, str, str, str], ...] = (
     ("cgpa_out_of_range", "CGPA values outside 0–10", "ras", "(left empty)"),
     ("cgpa_unreadable", "CGPA values not understood", "ras", "(left empty)"),
     ("email_invalid", "mail IDs look wrong", "", "(warning only)"),
+    ("claim_too_long", "skills or hackathons cut to 1,000 characters", "ras", "(warning only)"),
 )
 
 
@@ -526,6 +537,7 @@ ISSUE_GROUPS: dict[str, tuple[str, str, bool]] = {
     "cgpa_out_of_range": ("CGPA outside 0–10 (left empty)", "warning", False),
     "cgpa_unreadable": ("CGPA not understood (left empty)", "warning", False),
     "email_invalid": ("Mail IDs that don't look like email addresses", "warning", False),
+    "claim_too_long": ("Skills or hackathons longer than 1,000 characters (cut to the first 1,000)", "warning", False),
 }
 
 
@@ -726,6 +738,17 @@ def _norm_header(value: str) -> str:
     decomposed = unicodedata.normalize("NFKD", value)
     ascii_only = "".join(c for c in decomposed if not unicodedata.combining(c))
     return re.sub(r"[^a-z0-9]", "", ascii_only.lower())
+
+
+def _claim(report: PreflightReport, row: int, ra: str, field_name: str, value: str) -> str:
+    """A skills/hackathons claim, cut to ``CLAIM_CHARS`` with a warning if it's longer."""
+    if len(value) <= CLAIM_CHARS:
+        return value
+    report.warnings.append(Issue(
+        row, ra, "claim_too_long",
+        f"{LABELS[field_name]} is longer than {CLAIM_CHARS:,} characters; only the first {CLAIM_CHARS:,} are used.",
+    ))
+    return value[:CLAIM_CHARS].rstrip()
 
 
 def _clean_cell(value: str) -> str:

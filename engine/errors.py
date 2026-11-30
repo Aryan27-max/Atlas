@@ -66,10 +66,28 @@ class Pause:
     CLOSED = "Atlas was closed"
     BY_USER = "Paused by you"
     REPEATED_ERRORS = "Atlas hit repeated errors. See logs."
+    SLOW_INTERNET = "Résumé downloads keep timing out. The internet may be too slow. Press Resume to try again."
+    MODEL_FAILING = "The model keeps failing. Quit other large apps to free memory, then press Resume."
 
     @staticmethod
     def model_missing(model: str) -> str:
         return f'The model "{model}" is no longer installed in Ollama. Install it again, then press Resume.'
+
+
+class Startup:
+    """What Atlas says when something is wrong as the engine starts."""
+
+    ENGINE_LOCKED = "Another copy of Atlas is already open on this computer. Quit it, then open Atlas again."
+    DB_RESET = (
+        "Atlas's database was damaged and there was no backup, so Atlas started with an empty one. "
+        "The damaged copy was kept in the “damaged” folder of Atlas's data folder."
+    )
+
+    @staticmethod
+    def db_restored(when: str) -> str:
+        return (f"Atlas's database was damaged, so it was restored from the backup made on {when}. "
+                "Screenings after that need to be run again. The damaged copy was kept in the "
+                "“damaged” folder of Atlas's data folder.")
 
 
 class Flag:
@@ -126,8 +144,9 @@ class Api:
         return f"\u201c{name}\u201d isn\u2019t a department in the student list. Check the spelling."
 
 
-# Only these resume on their own, when the health probe succeeds again.
-AUTO_RESUME_REASONS = frozenset({Pause.NO_INTERNET, Pause.CAPTIVE_PORTAL, Pause.OLLAMA_DOWN})
+# Only these resume on their own: when the health probe succeeds again, or
+# (DISK_FULL) when enough disk space is free again.
+AUTO_RESUME_REASONS = frozenset({Pause.NO_INTERNET, Pause.CAPTIVE_PORTAL, Pause.OLLAMA_DOWN, Pause.DISK_FULL})
 # Pauses that clear when the internet probe passes again.
 INTERNET_PAUSES = frozenset({Pause.NO_INTERNET, Pause.CAPTIVE_PORTAL})
 

@@ -2446,6 +2446,17 @@
             "title": "Data Dir",
             "type": "string"
           },
+          "database_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Notice"
+          },
           "engine_version": {
             "title": "Engine Version",
             "type": "string"
@@ -2497,7 +2508,7 @@
   },
   "info": {
     "title": "Atlas engine",
-    "version": "0.3.0"
+    "version": "0.3.1"
   },
   "openapi": "3.1.0",
   "paths": {

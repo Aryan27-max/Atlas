@@ -448,6 +448,7 @@ export interface StoppingOut {
 export interface SystemOut {
   cpu_count: number
   data_dir: string
+  database_notice?: string | null
   engine_version: string
   hardware?: HardwareOut | null
   logs_dir: string
